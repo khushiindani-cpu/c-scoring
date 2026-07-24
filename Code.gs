@@ -23,9 +23,12 @@
  *   - "Ratings"     — one row per (rater, ratee) pair, written when a rater
  *                      submits citizenship-scoring.html. Holds all 9 statement
  *                      scores/comments for that ratee as JSON, plus an
- *                      AverageScore column for quick reading. Resubmitting for
- *                      the same ratee overwrites that row rather than
- *                      duplicating it. See handleSubmitRating().
+ *                      AverageScore column for quick reading. A rater can only
+ *                      rate a given ratee ONCE — once a row exists, that ratee
+ *                      is locked out of both the rater's ratee list
+ *                      (getRaterAssignments) and future submissions
+ *                      (handleSubmitRating) until you delete the row from
+ *                      this sheet.
  *
  * Front-end pages that call this backend:
  *   - nomination-form.html  → GETs ?emp=<empNo> for a personalized, locked,
@@ -245,11 +248,14 @@ function handleListEmployees() {
 /**
  * Looks up who a given rater (identified by empNo or email — either works)
  * needs to rate: everyone who nominated them and whose nomination was
- * approved. Backs the citizenship-scoring.html rating form, which calls
- * this via ?rater=<empNo-or-email> to auto-populate the ratee list instead
- * of the rater typing names in by hand.
+ * approved, MINUS anyone they've already submitted a rating for (locked —
+ * see getAlreadyRatedRateeEmpNos; delete their row from the Ratings sheet
+ * to reopen that ratee). Backs the citizenship-scoring.html rating form,
+ * which calls this via ?rater=<empNo-or-email> to auto-populate the ratee
+ * list instead of the rater typing names in by hand.
  */
 function getRaterAssignments(raterKey) {
+  ensureSheets();
   const sheet = getSheet(APPROVED_NOMINEES_SHEET);
   const data = sheet.getDataRange().getValues();
   const header = data[0];
@@ -281,7 +287,42 @@ function getRaterAssignments(raterKey) {
     ratees.push({ empNo: nominatorEmpNo, name: row[nominatorNameCol] });
   }
 
-  return { ok: true, rater: { empNo: raterEmpNo, name: raterName, email: raterEmail }, ratees: ratees };
+  if (!raterEmpNo) {
+    return { ok: true, rater: { empNo: '', name: raterName, email: raterEmail }, ratees: ratees, alreadyRatedCount: 0 };
+  }
+
+  const alreadyRated = getAlreadyRatedRateeEmpNos(raterEmpNo);
+  const pending = ratees.filter(function (r) { return !alreadyRated[String(r.empNo).trim().toUpperCase()]; });
+
+  return {
+    ok: true,
+    rater: { empNo: raterEmpNo, name: raterName, email: raterEmail },
+    ratees: pending,
+    alreadyRatedCount: ratees.length - pending.length,
+  };
+}
+
+/**
+ * Returns a map of uppercased RateeEmpNo -> true for every ratee this rater
+ * has already submitted a rating for. Once rated, a ratee is locked out of
+ * getRaterAssignments()'s list — deleting the corresponding row from the
+ * Ratings sheet is what reopens them.
+ */
+function getAlreadyRatedRateeEmpNos(raterEmpNo) {
+  const sheet = getSheet(RATINGS_SHEET);
+  const data = sheet.getDataRange().getValues();
+  const header = data[0];
+  const raterEmpNoCol = header.indexOf('RaterEmpNo');
+  const rateeEmpNoCol = header.indexOf('RateeEmpNo');
+  const key = String(raterEmpNo).trim().toUpperCase();
+
+  const seen = {};
+  for (let i = 1; i < data.length; i++) {
+    if (String(data[i][raterEmpNoCol] || '').trim().toUpperCase() === key) {
+      seen[String(data[i][rateeEmpNoCol] || '').trim().toUpperCase()] = true;
+    }
+  }
+  return seen;
 }
 
 function doPost(e) {
@@ -597,9 +638,11 @@ function sendSentBackEmail(nominatorName, nominatorEmail, managerNote, resubmitL
  * Backs citizenship-scoring.html's "Submit ratings" button. A rater submits
  * all their ratees in one call: { rater:{empNo,name,email}, ratings:[
  *   { rateeEmpNo, rateeName, scores:{C1:1-5,...}, comments:{C3:"...", ...} }
- * ] }. Writes one row per (rater, ratee) pair to the Ratings sheet — if that
- * rater already rated that ratee (they reopened their link and resubmitted),
- * the existing row is overwritten in place rather than duplicated.
+ * ] }. Writes one row per (rater, ratee) pair to the Ratings sheet. A rater
+ * can only rate a given ratee ONCE — if a Ratings row already exists for
+ * that (rater, ratee) pair, that entry is silently skipped rather than
+ * overwritten; deleting the row from the Ratings sheet is what reopens it
+ * (matching getRaterAssignments()'s locking behavior).
  */
 function handleSubmitRating(payload) {
   ensureSheets();
@@ -615,28 +658,26 @@ function handleSubmitRating(payload) {
   }
 
   const sheet = getSheet(RATINGS_SHEET);
-  const data = sheet.getDataRange().getValues();
-  const header = data[0];
-  const raterEmpNoCol = header.indexOf('RaterEmpNo');
-  const rateeEmpNoCol = header.indexOf('RateeEmpNo');
-
-  const existingRowByRatee = {}; // uppercased RateeEmpNo -> 1-indexed row number
-  for (let i = 1; i < data.length; i++) {
-    if (String(data[i][raterEmpNoCol] || '').trim().toUpperCase() === String(rater.empNo).trim().toUpperCase()) {
-      existingRowByRatee[String(data[i][rateeEmpNoCol] || '').trim().toUpperCase()] = i + 1;
-    }
-  }
+  const alreadyRated = getAlreadyRatedRateeEmpNos(rater.empNo);
 
   const now = new Date();
+  let savedCount = 0;
+  const skipped = [];
 
   ratings.forEach(function (r) {
+    const rateeKey = String(r.rateeEmpNo || '').trim().toUpperCase();
+    if (alreadyRated[rateeKey]) {
+      skipped.push(r.rateeEmpNo); // Locked — already rated, row not deleted.
+      return;
+    }
+
     const scores = r.scores || {};
     const scoreValues = Object.keys(scores).map(function (k) { return Number(scores[k]); }).filter(function (n) { return !isNaN(n); });
     const average = scoreValues.length
       ? Math.round((scoreValues.reduce(function (a, b) { return a + b; }, 0) / scoreValues.length) * 100) / 100
       : '';
 
-    const rowValues = [
+    sheet.appendRow([
       'RATING-' + Utilities.getUuid().split('-')[0].toUpperCase(),
       now,
       rater.empNo,
@@ -647,20 +688,11 @@ function handleSubmitRating(payload) {
       average,
       JSON.stringify(scores),
       JSON.stringify(r.comments || {}),
-    ];
-
-    const existingRow = existingRowByRatee[String(r.rateeEmpNo || '').trim().toUpperCase()];
-    if (existingRow) {
-      // Overwrite in place, keeping the original RatingId.
-      const idCol = header.indexOf('RatingId');
-      rowValues[idCol] = data[existingRow - 1][idCol];
-      sheet.getRange(existingRow, 1, 1, rowValues.length).setValues([rowValues]);
-    } else {
-      sheet.appendRow(rowValues);
-    }
+    ]);
+    savedCount++;
   });
 
-  return { ok: true, rateeCount: ratings.length };
+  return { ok: true, savedCount: savedCount, skippedCount: skipped.length, skipped: skipped };
 }
 
 // ---- Helpers ------------------------------------------------------------

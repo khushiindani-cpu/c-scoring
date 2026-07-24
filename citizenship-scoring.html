@@ -452,7 +452,7 @@ let S = {
   answers:{},         // answers[rateeId][statementId] = 1..5
   comments:{},        // comments[rateeId][statementId] = string
   mode:"manual",      // "manual" (type names in yourself) | "assigned" (pulled from an approved nomination)
-  loadStatus:"idle",  // only used in "assigned" mode: "idle" | "loading" | "loaded" | "empty" | "error"
+  loadStatus:"idle",  // only used in "assigned" mode: "idle" | "loading" | "loaded" | "empty" | "allRated" | "error"
   raterLookupStatus:"idle", // only used in "manual" mode, after picking a name: "idle" | "loading" | "loaded" | "empty" | "error"
   submitStatus:"idle" // "idle" | "submitting" | "error"
 };
@@ -550,6 +550,11 @@ function assignedSetupSection(){
   if(S.loadStatus === "empty"){
     return `${header}<div class="card">
       <p>No approved nominations were found for you yet. Once a colleague nominates you as a close collaborator and their manager approves it, come back to this link to rate them.</p>
+    </div>`;
+  }
+  if(S.loadStatus === "allRated"){
+    return `${header}<div class="card">
+      <p>You've already rated everyone assigned to you — each colleague can only be rated once. If you need to redo a rating, contact HR.</p>
     </div>`;
   }
 
@@ -865,6 +870,8 @@ async function bootstrap(){
       S.ratees = data.ratees.map(n => ({ id: n.empNo, name: n.name }));
       S.ratees.forEach(r => ensureAnswerSlots(r.id));
       S.loadStatus = "loaded";
+    } else if(data.ok && data.alreadyRatedCount > 0){
+      S.loadStatus = "allRated";
     } else if(data.ok){
       S.loadStatus = "empty";
     } else {
