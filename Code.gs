@@ -97,11 +97,15 @@
 
 const SHEET_ID = '1w9CE3OfeDnXXcRutTdJYDgi6RTPG8EatvXO-2M9fLPA';
 
-// All three forms are hosted as static pages in a single Vercel project
-// (c-calculator.vercel.app) rather than as three separate projects/domains.
-const NOMINATION_FORM_URL = 'https://c-calculator.vercel.app/nomination-form.html';
-const MANAGER_APPROVAL_URL = 'https://c-calculator.vercel.app/manager-approval.html';
-const CITIZENSHIP_SCORING_URL = 'https://c-calculator.vercel.app/citizenship-scoring.html';
+// All three forms are hosted as static pages in a single Vercel project.
+// NOTE: the project's actual domain is c-calculator-gamma.vercel.app, not
+// c-calculator.vercel.app — Vercel appended "-gamma" because the plain name
+// was already taken by someone else's project. Check Vercel dashboard >
+// Deployments > (latest) > Domains if this project is ever recreated, since
+// the suffix could differ.
+const NOMINATION_FORM_URL = 'https://c-calculator-gamma.vercel.app/nomination-form.html';
+const MANAGER_APPROVAL_URL = 'https://c-calculator-gamma.vercel.app/manager-approval.html';
+const CITIZENSHIP_SCORING_URL = 'https://c-calculator-gamma.vercel.app/citizenship-scoring.html';
 
 const EMPLOYEES_SHEET = 'Employees';
 const NOMINATIONS_SHEET = 'Nominations';
