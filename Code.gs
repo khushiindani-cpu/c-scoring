@@ -68,10 +68,11 @@
  *     having to send the whole list back to the employee for any edit. See
  *     handleDecision() for the { decisions:[{empNo,name,email,dept,decision}] }
  *     payload shape.
- *   - Every nominee accepted in that matrix is automatically emailed their own
- *     personalized citizenship-scoring link (CITIZENSHIP_SCORING_URL + '?rater='
- *     + empNo) via sendRaterInviteEmails() — no separate manual step needed to
- *     invite raters once a nomination is approved.
+ *   - Raters are NOT emailed automatically when accepted. Run "Send rater
+ *     invites" from the Sheet menu (calls sendRaterInvites()) whenever you're
+ *     ready to email that batch — it's safe to re-run, since each
+ *     ApprovedNominees row is stamped with RaterInviteSentAt once emailed and
+ *     skipped on later runs.
  *   - No employee data is hardcoded in any HTML file — all three pages fetch
  *     the roster live via ?list=employees.
  *
@@ -84,10 +85,12 @@
  *      access "Anyone" > Deploy. Copy the Web App URL.
  *   5. Paste that Web App URL into `this.webhookUrl = '...'` near the top of the
  *      <script> block in BOTH nomination-form.html and manager-approval.html.
- *   6. From the Sheet, use the new "Citizenship Rating" menu (added by onOpen())
- *      → "Send nomination invites" to email every employee their personalized
- *      nomination link (skips anyone who already submitted). You can re-run
- *      this safely later — it will only email people who haven't submitted yet.
+ *   6. From the Sheet, use the new "Citizenship Rating" menu (added by onOpen()):
+ *      - "Send nomination invites" emails every employee their personalized
+ *        nomination link (skips anyone who already submitted). Safe to re-run.
+ *      - "Send rater invites" emails every approved-but-not-yet-invited nominee
+ *        their citizenship-scoring link, once you're ready for that batch.
+ *        Also safe to re-run — only newly approved people get emailed.
  */
 
 // ---- Configuration -------------------------------------------------------
@@ -117,6 +120,10 @@ const NOMINATIONS_HEADER = [
 const APPROVED_NOMINEES_HEADER = [
   'NominationId', 'ApprovedAt', 'NominatorEmpNo', 'NominatorName',
   'NomineeEmpNo', 'NomineeName', 'NomineeEmail', 'NomineeDept',
+  // Added so sendRaterInvites() can be re-run safely — see that function.
+  // Only written to brand-new sheets by ensureSheets(); add it by hand to
+  // the end of row 1 on an existing "ApprovedNominees" tab if needed.
+  'RaterInviteSentAt',
 ];
 
 // ---- Entry points ----------------------------------------------------------
@@ -436,7 +443,6 @@ function handleDecision(payload) {
 
     if (accepted.length > 0) {
       appendApprovedNominees(nominationId, now, nominatorRow[nominatorEmpNoCol], nominatorRow[nominatorNameCol], accepted);
-      sendRaterInviteEmails(accepted, nominatorRow[nominatorNameCol]);
     }
 
     return { ok: true, nominationId: nominationId, status: status, acceptedCount: accepted.length, rejectedCount: rejected.length };
@@ -474,28 +480,75 @@ function appendApprovedNominees(nominationId, approvedAt, nominatorEmpNo, nomina
 }
 
 /**
- * Emails each newly accepted nominee (rater) their personalized citizenship-
- * scoring link (?rater=<empNo>). getRaterAssignments() always reads
- * ApprovedNominees fresh at click time, so a rater who's been emailed before
- * for a different nomination just sees their ratee list grow — no dedupe
- * needed here against past sends.
+ * Emails every not-yet-invited rater in ApprovedNominees their personalized
+ * citizenship-scoring link (CITIZENSHIP_SCORING_URL + '?rater=' + empNo).
+ * NOT called automatically on approval — run this yourself from the
+ * "Citizenship Rating" Sheet menu (or the Apps Script editor) whenever you're
+ * ready to send that batch of invites. Safe to re-run: each ApprovedNominees
+ * row is stamped with RaterInviteSentAt once emailed, so a later run only
+ * picks up rows approved since the last run (and only sends one email per
+ * rater even if they were approved for multiple nominators in the same run).
  */
-function sendRaterInviteEmails(accepted, nominatorName) {
-  accepted.forEach(function (n) {
-    if (!n.email) return;
-    const link = CITIZENSHIP_SCORING_URL + '?rater=' + encodeURIComponent(n.empNo);
-    const subject = 'Action needed: citizenship rating for ' + nominatorName;
+function sendRaterInvites() {
+  ensureSheets();
+
+  const sheet = getSheet(APPROVED_NOMINEES_SHEET);
+  const data = sheet.getDataRange().getValues();
+  const header = data[0];
+  const empNoCol = header.indexOf('NomineeEmpNo');
+  const emailCol = header.indexOf('NomineeEmail');
+  const nameCol = header.indexOf('NomineeName');
+  const nominatorNameCol = header.indexOf('NominatorName');
+  // Only present on ApprovedNominees sheets created/updated after this change —
+  // guard with `> -1` so an older sheet without it doesn't error (it just
+  // won't be able to dedupe across runs until the column is added).
+  const sentCol = header.indexOf('RaterInviteSentAt');
+
+  const now = new Date();
+  const pendingByRater = {}; // uppercased EmpNo -> { empNo, name, email, nominatorNames, rowNumbers }
+
+  for (let i = 1; i < data.length; i++) {
+    const row = data[i];
+    if (sentCol > -1 && row[sentCol]) continue; // already invited for this row
+
+    const empNo = row[empNoCol];
+    if (!empNo) continue;
+    const key = String(empNo).trim().toUpperCase();
+    if (!pendingByRater[key]) {
+      pendingByRater[key] = { empNo: empNo, name: row[nameCol], email: row[emailCol], nominatorNames: [], rowNumbers: [] };
+    }
+    pendingByRater[key].nominatorNames.push(row[nominatorNameCol]);
+    pendingByRater[key].rowNumbers.push(i + 1); // 1-indexed for Range
+  }
+
+  let sentCount = 0;
+  for (const key in pendingByRater) {
+    const rater = pendingByRater[key];
+    if (!rater.email) continue;
+
+    const link = CITIZENSHIP_SCORING_URL + '?rater=' + encodeURIComponent(rater.empNo);
+    const multiple = rater.nominatorNames.length > 1;
+    const subject = 'Action needed: citizenship rating request' + (multiple ? 's' : '');
     const body =
-      'Hi ' + n.name + ',\n\n' +
-      nominatorName + ' has nominated you as one of their close collaborators for this ' +
-      'cycle\'s citizenship rating, and their manager has approved the nomination.\n\n' +
+      'Hi ' + rater.name + ',\n\n' +
+      rater.nominatorNames.join(', ') + ' nominated you as a close collaborator for this cycle\'s ' +
+      'citizenship rating, and the nomination' + (multiple ? 's have' : ' has') + ' been approved.\n\n' +
       'Please submit your peer rating here:\n' + link + '\n\n' +
-      'If you\'ve been nominated by more than one person, this same link will show ' +
-      'everyone you need to rate — no need to wait for a separate email per person.\n\n' +
+      'If you\'ve been nominated by more than one person, this same link shows everyone you need to rate.\n\n' +
       '— ConveGenius HR';
 
-    MailApp.sendEmail({ to: n.email, subject: subject, body: body });
-  });
+    MailApp.sendEmail({ to: rater.email, subject: subject, body: body });
+    sentCount++;
+
+    if (sentCol > -1) {
+      rater.rowNumbers.forEach(function (rowNumber) {
+        sheet.getRange(rowNumber, sentCol + 1).setValue(now);
+      });
+    }
+  }
+
+  Logger.log('Sent ' + sentCount + ' rater invite(s).');
+  return sentCount;
 }
 
 function sendSentBackEmail(nominatorName, nominatorEmail, managerNote, resubmitLink) {
@@ -653,6 +706,7 @@ function onOpen() {
   SpreadsheetApp.getUi()
     .createMenu('Citizenship Rating')
     .addItem('Send nomination invites', 'sendNominationInvites')
+    .addItem('Send rater invites', 'sendRaterInvites')
     .addToUi();
 }
 
