@@ -444,6 +444,8 @@ const WEBHOOK_URL = 'https://script.google.com/macros/s/AKfycbzIsPeLSBT5lNYswItV
 /* ---- state ---- */
 let S = {
   rater:"",
+  raterEmpNo:"",
+  raterEmail:"",
   stage:"setup",      // "setup" | "question" | "review" | "done"
   ratees:[],          // [{id, name}]
   qIndex:0,           // current statement index
@@ -451,7 +453,8 @@ let S = {
   comments:{},        // comments[rateeId][statementId] = string
   mode:"manual",      // "manual" (type names in yourself) | "assigned" (pulled from an approved nomination)
   loadStatus:"idle",  // only used in "assigned" mode: "idle" | "loading" | "loaded" | "empty" | "error"
-  raterLookupStatus:"idle" // only used in "manual" mode, after picking a name: "idle" | "loading" | "loaded" | "empty" | "error"
+  raterLookupStatus:"idle", // only used in "manual" mode, after picking a name: "idle" | "loading" | "loaded" | "empty" | "error"
+  submitStatus:"idle" // "idle" | "submitting" | "error"
 };
 let nextRateeId = 1;
 
@@ -641,9 +644,10 @@ function reviewSection(){
           <tbody>${rows}</tbody>
         </table>
       </div>
+      ${S.submitStatus === "error" ? `<p class="error-message show" id="submitError">Couldn't submit your ratings — check your connection and try again.</p>` : ""}
       <div class="button-group">
-        <button class="btn-secondary" id="backbtn">Back to statements</button>
-        <button class="btn-primary" id="submitbtn">Submit ratings</button>
+        <button class="btn-secondary" id="backbtn" ${S.submitStatus === "submitting" ? "disabled" : ""}>Back to statements</button>
+        <button class="btn-primary" id="submitbtn" ${S.submitStatus === "submitting" ? "disabled" : ""}>${S.submitStatus === "submitting" ? "Submitting..." : "Submit ratings"}</button>
       </div>
     </div>`;
 }
@@ -748,13 +752,42 @@ function wireReview(){
     S.stage = "question";
     render();
   });
-  document.getElementById("submitbtn").addEventListener("click", () => {
-    // Submission hook: no backend wired up yet. Once the Apps Script
-    // webhook exists, POST the same shape used in citizenship_c_scoring.html
-    // (rater, ratee, per-statement likert + comment) once per ratee here.
-    S.stage = "done";
-    render();
+  document.getElementById("submitbtn").addEventListener("click", submitRatings);
+}
+
+async function submitRatings(){
+  if(!WEBHOOK_URL){ S.stage = "done"; render(); return; }
+
+  S.submitStatus = "submitting";
+  render();
+
+  const ratings = S.ratees.map(r => {
+    const comments = {};
+    STATEMENTS.forEach(s => {
+      const c = (S.comments[r.id] && S.comments[r.id][s.id]) || "";
+      if(c.trim()) comments[s.id] = c.trim();
+    });
+    return { rateeEmpNo: r.id, rateeName: r.name, scores: S.answers[r.id], comments };
   });
+
+  try {
+    const res = await fetch(WEBHOOK_URL, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain" },
+      body: JSON.stringify({
+        action: "submit_rating",
+        rater: { empNo: S.raterEmpNo, name: S.rater, email: S.raterEmail },
+        ratings
+      })
+    });
+    const data = await res.json();
+    if(!data.ok) throw new Error(data.error || "Unknown error");
+    S.stage = "done";
+  } catch(err){
+    console.warn("Could not submit ratings:", err);
+    S.submitStatus = "error";
+  }
+  render();
 }
 
 function escapeHtml(s){return (s||"").replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));}
@@ -766,6 +799,8 @@ async function onManualRaterPicked(label){
   if(!rec) return; // free text that doesn't match a known employee — leave ratee list untouched
 
   S.rater = rec.name;
+  S.raterEmpNo = rec.empNo;
+  S.raterEmail = rec.email;
 
   if(!WEBHOOK_URL){ render(); return; }
 
@@ -825,6 +860,8 @@ async function bootstrap(){
 
     if(data.ok && data.ratees && data.ratees.length > 0){
       S.rater = data.rater.name || "";
+      S.raterEmpNo = data.rater.empNo || rater;
+      S.raterEmail = data.rater.email || "";
       S.ratees = data.ratees.map(n => ({ id: n.empNo, name: n.name }));
       S.ratees.forEach(r => ensureAnswerSlots(r.id));
       S.loadStatus = "loaded";

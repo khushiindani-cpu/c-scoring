@@ -20,6 +20,12 @@
  *                      approved. This is a plain data record for the next stage
  *                      of the workflow (pod-rater assignment) — no email is sent
  *                      from here.
+ *   - "Ratings"     — one row per (rater, ratee) pair, written when a rater
+ *                      submits citizenship-scoring.html. Holds all 9 statement
+ *                      scores/comments for that ratee as JSON, plus an
+ *                      AverageScore column for quick reading. Resubmitting for
+ *                      the same ratee overwrites that row rather than
+ *                      duplicating it. See handleSubmitRating().
  *
  * Front-end pages that call this backend:
  *   - nomination-form.html  → GETs ?emp=<empNo> for a personalized, locked,
@@ -30,7 +36,9 @@
  *                              POSTs { action: 'decide', ... } with a per-nominee
  *                              accept/reject matrix (see handleDecision below).
  *   - citizenship-scoring.html → GETs ?rater=<empNo-or-email> to load who a
- *                              person needs to rate.
+ *                              person needs to rate, then POSTs
+ *                              { action: 'submit_rating', ... } once they
+ *                              finish rating everyone (see handleSubmitRating).
  *   - All three pages       → GET ?list=employees to read the live employee
  *                              roster instead of embedding one in the HTML.
  *
@@ -110,6 +118,7 @@ const CITIZENSHIP_SCORING_URL = 'https://c-calculator-gamma.vercel.app/citizensh
 const EMPLOYEES_SHEET = 'Employees';
 const NOMINATIONS_SHEET = 'Nominations';
 const APPROVED_NOMINEES_SHEET = 'ApprovedNominees';
+const RATINGS_SHEET = 'Ratings';
 
 const NOMINATIONS_HEADER = [
   'NominationId', 'SubmittedAt', 'NominatorEmpNo', 'NominatorName', 'NominatorEmail',
@@ -128,6 +137,13 @@ const APPROVED_NOMINEES_HEADER = [
   // Only written to brand-new sheets by ensureSheets(); add it by hand to
   // the end of row 1 on an existing "ApprovedNominees" tab if needed.
   'RaterInviteSentAt',
+];
+
+// One row per (rater, ratee) pair — a rater who rates 5 colleagues produces
+// 5 rows, each holding all 9 statement scores/comments for that one ratee.
+const RATINGS_HEADER = [
+  'RatingId', 'SubmittedAt', 'RaterEmpNo', 'RaterName', 'RaterEmail',
+  'RateeEmpNo', 'RateeName', 'AverageScore', 'ScoresJSON', 'CommentsJSON',
 ];
 
 // ---- Entry points ----------------------------------------------------------
@@ -245,6 +261,8 @@ function getRaterAssignments(raterKey) {
 
   const key = String(raterKey).trim().toLowerCase();
   let raterName = '';
+  let raterEmpNo = '';
+  let raterEmail = '';
   const seenNominators = {};
   const ratees = [];
 
@@ -255,13 +273,15 @@ function getRaterAssignments(raterKey) {
     if (rowEmpNo !== key && rowEmail !== key) continue;
 
     raterName = row[nameCol];
+    raterEmpNo = row[empNoCol];
+    raterEmail = row[emailCol];
     const nominatorEmpNo = row[nominatorEmpNoCol];
     if (seenNominators[nominatorEmpNo]) continue;
     seenNominators[nominatorEmpNo] = true;
     ratees.push({ empNo: nominatorEmpNo, name: row[nominatorNameCol] });
   }
 
-  return { ok: true, rater: { name: raterName }, ratees: ratees };
+  return { ok: true, rater: { empNo: raterEmpNo, name: raterName, email: raterEmail }, ratees: ratees };
 }
 
 function doPost(e) {
@@ -273,6 +293,9 @@ function doPost(e) {
     }
     if (payload.action === 'decide') {
       return jsonResponse(handleDecision(payload));
+    }
+    if (payload.action === 'submit_rating') {
+      return jsonResponse(handleSubmitRating(payload));
     }
     return jsonResponse({ ok: false, error: 'Unknown action: ' + payload.action });
   } catch (err) {
@@ -568,6 +591,78 @@ function sendSentBackEmail(nominatorName, nominatorEmail, managerNote, resubmitL
   MailApp.sendEmail({ to: nominatorEmail, subject: subject, body: body });
 }
 
+// ---- Citizenship rating submission ------------------------------------------
+
+/**
+ * Backs citizenship-scoring.html's "Submit ratings" button. A rater submits
+ * all their ratees in one call: { rater:{empNo,name,email}, ratings:[
+ *   { rateeEmpNo, rateeName, scores:{C1:1-5,...}, comments:{C3:"...", ...} }
+ * ] }. Writes one row per (rater, ratee) pair to the Ratings sheet — if that
+ * rater already rated that ratee (they reopened their link and resubmitted),
+ * the existing row is overwritten in place rather than duplicated.
+ */
+function handleSubmitRating(payload) {
+  ensureSheets();
+
+  const rater = payload.rater;
+  const ratings = payload.ratings || [];
+
+  if (!rater || !rater.empNo) {
+    return { ok: false, error: 'Missing rater details.' };
+  }
+  if (!ratings.length) {
+    return { ok: false, error: 'No ratings provided.' };
+  }
+
+  const sheet = getSheet(RATINGS_SHEET);
+  const data = sheet.getDataRange().getValues();
+  const header = data[0];
+  const raterEmpNoCol = header.indexOf('RaterEmpNo');
+  const rateeEmpNoCol = header.indexOf('RateeEmpNo');
+
+  const existingRowByRatee = {}; // uppercased RateeEmpNo -> 1-indexed row number
+  for (let i = 1; i < data.length; i++) {
+    if (String(data[i][raterEmpNoCol] || '').trim().toUpperCase() === String(rater.empNo).trim().toUpperCase()) {
+      existingRowByRatee[String(data[i][rateeEmpNoCol] || '').trim().toUpperCase()] = i + 1;
+    }
+  }
+
+  const now = new Date();
+
+  ratings.forEach(function (r) {
+    const scores = r.scores || {};
+    const scoreValues = Object.keys(scores).map(function (k) { return Number(scores[k]); }).filter(function (n) { return !isNaN(n); });
+    const average = scoreValues.length
+      ? Math.round((scoreValues.reduce(function (a, b) { return a + b; }, 0) / scoreValues.length) * 100) / 100
+      : '';
+
+    const rowValues = [
+      'RATING-' + Utilities.getUuid().split('-')[0].toUpperCase(),
+      now,
+      rater.empNo,
+      rater.name,
+      rater.email,
+      r.rateeEmpNo,
+      r.rateeName,
+      average,
+      JSON.stringify(scores),
+      JSON.stringify(r.comments || {}),
+    ];
+
+    const existingRow = existingRowByRatee[String(r.rateeEmpNo || '').trim().toUpperCase()];
+    if (existingRow) {
+      // Overwrite in place, keeping the original RatingId.
+      const idCol = header.indexOf('RatingId');
+      rowValues[idCol] = data[existingRow - 1][idCol];
+      sheet.getRange(existingRow, 1, 1, rowValues.length).setValues([rowValues]);
+    } else {
+      sheet.appendRow(rowValues);
+    }
+  });
+
+  return { ok: true, rateeCount: ratings.length };
+}
+
 // ---- Helpers ------------------------------------------------------------
 
 function findNomination(nominationId) {
@@ -694,6 +789,15 @@ function ensureSheets() {
   if (approved.getLastRow() === 0) {
     approved.appendRow(APPROVED_NOMINEES_HEADER);
     approved.setFrozenRows(1);
+  }
+
+  let ratings = ss.getSheetByName(RATINGS_SHEET);
+  if (!ratings) {
+    ratings = ss.insertSheet(RATINGS_SHEET);
+  }
+  if (ratings.getLastRow() === 0) {
+    ratings.appendRow(RATINGS_HEADER);
+    ratings.setFrozenRows(1);
   }
 
   if (!ss.getSheetByName(EMPLOYEES_SHEET)) {
