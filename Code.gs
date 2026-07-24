@@ -90,10 +90,11 @@
 
 const SHEET_ID = '1w9CE3OfeDnXXcRutTdJYDgi6RTPG8EatvXO-2M9fLPA';
 
-// TODO: fill these in once the two HTML pages are hosted somewhere (e.g. Vercel).
-// Until then, emails will contain a placeholder link the manager can't click yet.
-const NOMINATION_FORM_URL = 'https://c-nomination-form.vercel.app/';
-const MANAGER_APPROVAL_URL = 'https://c-manager-approval.vercel.app/';
+// All three forms are hosted as static pages in a single Vercel project
+// (c-calculator.vercel.app) rather than as three separate projects/domains.
+const NOMINATION_FORM_URL = 'https://c-calculator.vercel.app/nomination-form.html';
+const MANAGER_APPROVAL_URL = 'https://c-calculator.vercel.app/manager-approval.html';
+const CITIZENSHIP_SCORING_URL = 'https://c-calculator.vercel.app/citizenship-scoring.html';
 
 const EMPLOYEES_SHEET = 'Employees';
 const NOMINATIONS_SHEET = 'Nominations';
