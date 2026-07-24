@@ -68,6 +68,10 @@
  *     having to send the whole list back to the employee for any edit. See
  *     handleDecision() for the { decisions:[{empNo,name,email,dept,decision}] }
  *     payload shape.
+ *   - Every nominee accepted in that matrix is automatically emailed their own
+ *     personalized citizenship-scoring link (CITIZENSHIP_SCORING_URL + '?rater='
+ *     + empNo) via sendRaterInviteEmails() — no separate manual step needed to
+ *     invite raters once a nomination is approved.
  *   - No employee data is hardcoded in any HTML file — all three pages fetch
  *     the roster live via ?list=employees.
  *
@@ -432,6 +436,7 @@ function handleDecision(payload) {
 
     if (accepted.length > 0) {
       appendApprovedNominees(nominationId, now, nominatorRow[nominatorEmpNoCol], nominatorRow[nominatorNameCol], accepted);
+      sendRaterInviteEmails(accepted, nominatorRow[nominatorNameCol]);
     }
 
     return { ok: true, nominationId: nominationId, status: status, acceptedCount: accepted.length, rejectedCount: rejected.length };
@@ -465,6 +470,31 @@ function appendApprovedNominees(nominationId, approvedAt, nominatorEmpNo, nomina
   const sheet = getSheet(APPROVED_NOMINEES_SHEET);
   nominees.forEach(function (n) {
     sheet.appendRow([nominationId, approvedAt, nominatorEmpNo, nominatorName, n.empNo, n.name, n.email, n.dept]);
+  });
+}
+
+/**
+ * Emails each newly accepted nominee (rater) their personalized citizenship-
+ * scoring link (?rater=<empNo>). getRaterAssignments() always reads
+ * ApprovedNominees fresh at click time, so a rater who's been emailed before
+ * for a different nomination just sees their ratee list grow — no dedupe
+ * needed here against past sends.
+ */
+function sendRaterInviteEmails(accepted, nominatorName) {
+  accepted.forEach(function (n) {
+    if (!n.email) return;
+    const link = CITIZENSHIP_SCORING_URL + '?rater=' + encodeURIComponent(n.empNo);
+    const subject = 'Action needed: citizenship rating for ' + nominatorName;
+    const body =
+      'Hi ' + n.name + ',\n\n' +
+      nominatorName + ' has nominated you as one of their close collaborators for this ' +
+      'cycle\'s citizenship rating, and their manager has approved the nomination.\n\n' +
+      'Please submit your peer rating here:\n' + link + '\n\n' +
+      'If you\'ve been nominated by more than one person, this same link will show ' +
+      'everyone you need to rate — no need to wait for a separate email per person.\n\n' +
+      '— ConveGenius HR';
+
+    MailApp.sendEmail({ to: n.email, subject: subject, body: body });
   });
 }
 
