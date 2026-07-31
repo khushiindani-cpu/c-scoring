@@ -131,6 +131,17 @@
         margin-top: 4px;
     }
 
+    .error-message {
+        display: none;
+        font-size: 13px;
+        color: #d84c3a;
+        margin-top: 4px;
+    }
+
+    .error-message.show {
+        display: block;
+    }
+
     /* progress */
     .progress-wrap {
         margin-bottom: 6px;
@@ -489,8 +500,17 @@ let S = {
   loadStatus:"idle",  // only used in "assigned" mode: "idle" | "loading" | "loaded" | "error"
   lockedMessage:"",   // set when the backend reports this rater already responded
   raterLookupStatus:"idle", // only used in "manual" mode, after picking a name: "idle" | "loading" | "loaded" | "empty" | "error"
-  submitStatus:"idle" // "idle" | "submitting" | "error"
+  submitStatus:"idle", // "idle" | "submitting" | "error"
+  raterNameError:"",  // manual mode only: validation message for the free-typed rater name field
+  addRateeError:""    // manual mode only: validation message for the free-typed "add colleague" field
 };
+
+// Names must start with a letter and contain only letters, spaces, and
+// "'.-" — rejects the numeric/"@@"-style junk QA found getting saved as a
+// rater or colleague name (both free-text fields exist only in manual mode;
+// assigned mode restricts these to roster picks already).
+const NAME_PATTERN = /^[A-Za-z][A-Za-z .'-]{1,79}$/;
+function isValidName(s){ return NAME_PATTERN.test(String(s||"").trim()); }
 let nextRateeId = 1;
 
 function ensureAnswerSlots(rateeId){
@@ -565,6 +585,7 @@ function setupSection(){
         <input type="text" id="raterInput" list="raterNameOptions" autocomplete="off" placeholder="Start typing your name..." value="${escapeAttr(S.rater)}">
         <datalist id="raterNameOptions">${EMPLOYEE_NAME_OPTIONS}</datalist>
         <p class="help-text">${raterLookupNote()}</p>
+        <p class="error-message${S.raterNameError ? " show" : ""}" id="raterNameError">${escapeHtml(S.raterNameError)}</p>
       </div>
       <div class="field">
         <label class="required">Colleagues you're rating</label>
@@ -576,10 +597,11 @@ function setupSection(){
           <datalist id="rateeNameOptions">${buildRateeOptions()}</datalist>
           <button class="btn-secondary" id="addRateeBtn" type="button" style="white-space:nowrap;">+ Add</button>
         </div>
+        <p class="error-message${S.addRateeError ? " show" : ""}" id="addRateeError">${escapeHtml(S.addRateeError)}</p>
         <p class="help-text">${note}</p>
       </div>
       <div class="button-group">
-        <button class="btn-primary" id="startbtn" ${count===0?"disabled":""}>Start rating</button>
+        <button class="btn-primary" id="startbtn" ${(count===0 || !isValidName(S.rater))?"disabled":""}>Start rating</button>
       </div>
     </div>`;
 }
@@ -739,19 +761,43 @@ function wireSetup(){
 
   const raterInput = document.getElementById("raterInput");
   if(raterInput){
-    raterInput.addEventListener("input", e => S.rater = e.target.value);
+    // Update the error text and Start button in place rather than calling
+    // render() on every keystroke — a full re-render here would rebuild the
+    // input and steal focus mid-typing (same reasoning as the question grid,
+    // see the comment in wireQuestion).
+    raterInput.addEventListener("input", e => {
+      S.rater = e.target.value;
+      const trimmed = S.rater.trim();
+      S.raterNameError = (trimmed && !isValidName(trimmed))
+        ? "Name should contain only letters, spaces, and - ' . — no numbers or special characters."
+        : "";
+      const errEl = document.getElementById("raterNameError");
+      if(errEl){ errEl.textContent = S.raterNameError; errEl.classList.toggle("show", !!S.raterNameError); }
+      const startbtn = document.getElementById("startbtn");
+      if(startbtn) startbtn.disabled = (S.ratees.length === 0 || !isValidName(S.rater));
+    });
     raterInput.addEventListener("change", e => onManualRaterPicked(e.target.value));
   }
 
   const addInput = document.getElementById("addRateeInput");
+  const setAddRateeError = msg => {
+    S.addRateeError = msg;
+    const errEl = document.getElementById("addRateeError");
+    if(errEl){ errEl.textContent = msg; errEl.classList.toggle("show", !!msg); }
+  };
   const addRatee = () => {
     const raw = addInput.value.trim();
     if(!raw) return;
     const rec = EMPLOYEES_BY_LABEL[raw];
+    if(!rec && !isValidName(raw)){
+      setAddRateeError("Colleague name should contain only letters, spaces, and - ' . — no numbers or special characters.");
+      return;
+    }
     const name = rec ? rec.name : raw;
     const id = rec ? rec.empNo : ("manual_" + nextRateeId++);
     if(rec && S.raterEmpNo && id === S.raterEmpNo) return; // can't rate yourself
     if(S.ratees.some(r => r.id === id)) return; // already added
+    setAddRateeError("");
     S.ratees.push({ id, name });
     addInput.value = "";
     render();
