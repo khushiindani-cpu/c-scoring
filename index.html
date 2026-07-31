@@ -435,6 +435,17 @@ function indexEmployees(){
   EMPLOYEE_NAME_OPTIONS = EMPLOYEES.map(e => '<option value="' + escapeAttr(e.label) + '"></option>').join("");
 }
 
+/* Colleague-search datalist, excluding the rater themselves and anyone
+   already added to S.ratees — once picked, a name shouldn't still show up
+   as a pickable option. */
+function buildRateeOptions(){
+  const excluded = new Set(S.ratees.map(r => r.id));
+  if(S.raterEmpNo) excluded.add(S.raterEmpNo);
+  return EMPLOYEES
+    .filter(e => !excluded.has(e.empNo))
+    .map(e => '<option value="' + escapeAttr(e.label) + '"></option>').join("");
+}
+
 async function loadEmployees(){
   if(!WEBHOOK_URL) return;
   try {
@@ -463,7 +474,7 @@ let S = {
   ratees:[],          // [{id, name}]
   qIndex:0,           // current statement index
   answers:{},         // answers[rateeId][statementId] = 1..5
-  mode:"manual",      // "manual" (type names in yourself, local testing) | "assigned" (opened via ?emp=, pre-filled from the Employees sheet)
+  mode:"manual",      // "manual" (type names in yourself, local testing) | "assigned" (opened via ?token=, pre-filled from the Employees sheet)
   loadStatus:"idle",  // only used in "assigned" mode: "idle" | "loading" | "loaded" | "error"
   lockedMessage:"",   // set when the backend reports this rater already responded
   raterLookupStatus:"idle", // only used in "manual" mode, after picking a name: "idle" | "loading" | "loaded" | "empty" | "error"
@@ -541,7 +552,7 @@ function setupSection(){
         <div class="tag-list">${chips}</div>
         <div style="display:flex;gap:8px;">
           <input type="text" id="addRateeInput" list="rateeNameOptions" autocomplete="off" placeholder="Search a name..." style="flex:1;">
-          <datalist id="rateeNameOptions">${EMPLOYEE_NAME_OPTIONS}</datalist>
+          <datalist id="rateeNameOptions">${buildRateeOptions()}</datalist>
           <button class="btn-secondary" id="addRateeBtn" type="button" style="white-space:nowrap;">+ Add</button>
         </div>
         <p class="help-text">${note}</p>
@@ -562,7 +573,7 @@ function assignedSetupSection(){
     </div>`;
 
   if(S.loadStatus === "loading"){
-    return `${header}<div class="card"><p>Loading your rating link…</p></div>`;
+    return `${header}<div class="card"><p>Your Form is Loading…</p></div>`;
   }
   if(S.loadStatus === "error"){
     return `${header}<div class="card">
@@ -591,7 +602,7 @@ function assignedSetupSection(){
         <div class="tag-list">${chips}</div>
         <div style="display:flex;gap:8px;">
           <input type="text" id="addRateeInput" list="rateeNameOptions" autocomplete="off" placeholder="Search a name..." style="flex:1;">
-          <datalist id="rateeNameOptions">${EMPLOYEE_NAME_OPTIONS}</datalist>
+          <datalist id="rateeNameOptions">${buildRateeOptions()}</datalist>
           <button class="btn-secondary" id="addRateeBtn" type="button" style="white-space:nowrap;">+ Add</button>
         </div>
         <p class="help-text">${note}</p>
@@ -713,8 +724,10 @@ function wireSetup(){
     const rec = EMPLOYEES_BY_LABEL[raw];
     const name = rec ? rec.name : raw;
     const id = rec ? rec.empNo : ("manual_" + nextRateeId++);
+    if(rec && S.raterEmpNo && id === S.raterEmpNo) return; // can't rate yourself
     if(S.ratees.some(r => r.id === id)) return; // already added
     S.ratees.push({ id, name });
+    addInput.value = "";
     render();
   };
   if(addInput) addInput.addEventListener("keydown", e => {
@@ -852,7 +865,7 @@ async function submitRatings(){
 function escapeHtml(s){return (s||"").replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));}
 function escapeAttr(s){return (s||"").replace(/"/g,"&quot;");}
 
-/* ---- manual mode (no ?emp= param — local testing only): just record who the rater is ---- */
+/* ---- manual mode (no ?token= param — local testing only): just record who the rater is ---- */
 function onManualRaterPicked(label){
   const rec = EMPLOYEES_BY_LABEL[label];
   if(!rec) return; // free text that doesn't match a known employee — leave ratee list untouched
@@ -865,28 +878,34 @@ function onManualRaterPicked(label){
 }
 
 /* ---- bootstrap ----
-   If this page was opened with ?emp=<empNo> (the personalized link HR sends
-   via "Send form invites"), fetch this employee's pre-assigned ratee list
-   from the Employees sheet instead of showing the manual name-entry screen.
-   If they've already submitted a response, show the locked message instead
-   of the form. Without ?emp=, the form falls back to manual mode — useful
-   for local testing without the backend. */
+   If this page was opened with ?token=<6-digit code> (the personalized link
+   HR sends via "Send form invites"), fetch this employee's pre-assigned
+   ratee list from the Employees sheet instead of showing the manual
+   name-entry screen. If they've already submitted a response, show the
+   locked message instead of the form. Without ?token=, the form falls back
+   to manual mode — useful for local testing without the backend. */
 async function bootstrap(){
-  await loadEmployees();
   const params = new URLSearchParams(window.location.search);
-  const emp = params.get("emp");
+  const token = params.get("token");
 
-  if(!emp || !WEBHOOK_URL){
+  // Show the loading state immediately — before the (potentially slow)
+  // employee-roster and token-lookup fetches — so the rater never sees a
+  // blank page while things load.
+  if(token && WEBHOOK_URL){
+    S.mode = "assigned";
+    S.loadStatus = "loading";
+    render();
+  }
+
+  await loadEmployees();
+
+  if(!token || !WEBHOOK_URL){
     render();
     return;
   }
 
-  S.mode = "assigned";
-  S.loadStatus = "loading";
-  render();
-
   try {
-    const res = await fetch(`${WEBHOOK_URL}?emp=${encodeURIComponent(emp)}`);
+    const res = await fetch(`${WEBHOOK_URL}?token=${encodeURIComponent(token)}`);
     const data = await res.json();
 
     if(!data.ok){
@@ -904,7 +923,7 @@ async function bootstrap(){
     }
 
     S.rater = data.employee.name || "";
-    S.raterEmpNo = data.employee.empNo || emp;
+    S.raterEmpNo = data.employee.empNo || "";
     S.raterEmail = data.employee.email || "";
     S.ratees = (data.prefilledRatees || []).map(n => ({ id: n.empNo, name: n.name }));
     S.ratees.forEach(r => ensureAnswerSlots(r.id));

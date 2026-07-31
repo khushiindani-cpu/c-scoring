@@ -11,7 +11,8 @@
  *     "Status"             — Link Not Sent / Link Sent / Response Received (auto-maintained
  *                             by this script — HR shouldn't need to edit it by hand)
  *
- *   Each employee gets one personalized link: FORM_URL?emp=<EmpNo>. Opening it:
+ *   Each employee gets one personalized link: FORM_URL?token=<random 6-digit code>,
+ *   assigned per row (not derived from EmpNo, so it can't be guessed/edited). Opening it:
  *     - Pre-fills their ratee list from "EmpCode of Ratees" (they can add/remove freely,
  *       no min/max).
  *     - Then walks them through rating each finalized ratee 1-5 on all 9 statements,
@@ -36,27 +37,30 @@
  *                    rows here is the only way to reopen their link.
  *
  * Front-end page that calls this backend:
- *   - citizenship-scoring.html → GETs ?emp=<empNo> for a personalized, locked, one-time
- *                                  link. POSTs { action: 'submit_response', ... } once the
- *                                  rater finishes rating everyone.
+ *   - citizenship-scoring.html → GETs ?token=<6-digit code> for a personalized, locked,
+ *                                  one-time link. POSTs { action: 'submit_response', ... }
+ *                                  once the rater finishes rating everyone.
  *                                → GETs ?list=employees to read the live roster for the
  *                                  add/remove ratee picker.
  *
  * Query params on doGet(e):
- *   - ?emp=<empNo>    → Personalized link lookup. Trims/matches EmpNo case-insensitively.
+ *   - ?token=<code>   → Personalized link lookup, matched against each row's Link Code.
  *                        - Employee not found: { ok:false, error }.
  *                        - Already responded: { ok:true, alreadySubmitted:true, employee,
  *                          message }. Front-end shows the locked message, no form.
  *                        - Otherwise: { ok:true, employee, prefilledRatees:[...] } — the
- *                          front-end pre-fills the ratee list, editable from there.
+ *                          front-end pre-fills the ratee list (minus the rater themselves,
+ *                          even if their own EmpCode is in "EmpCode of Ratees"), editable
+ *                          from there.
  *   - ?list=employees → { ok:true, employees:[...] }, read fresh from the Employees sheet
  *                        every call — always the source of truth for the ratee picker.
  *
  * SETUP — do these once, in order:
  *   1. Open the Sheet → Extensions > Apps Script. Paste this whole file in as Code.gs.
  *   2. Make sure the "Employees" tab has these columns (any order): EmpNo, Name, Email,
- *      "EmpCode of Ratees", "Send Notification", "Status". The last one is written by
- *      this script — leave it blank for new rows, it fills itself in.
+ *      "EmpCode of Ratees", "Send Notification", "Status", "Link Code", "Personalized Link".
+ *      The last three are written by this script — leave them blank for new rows, they
+ *      fill themselves in when "Send form invites" runs.
  *   3. Fill in FORM_URL below once you know where citizenship-scoring.html is hosted.
  *   4. Deploy > New deployment > type "Web app" > Execute as "Me" > Who has access
  *      "Anyone" > Deploy. Copy the Web App URL into `WEBHOOK_URL` in
@@ -83,6 +87,8 @@ const RATINGS_SHEET = 'Ratings';
 const EMP_RATEES_COL = 'EmpCode of Ratees';
 const EMP_SEND_NOTIFICATION_COL = 'Send Notification';
 const EMP_STATUS_COL = 'Status';
+const EMP_LINK_CODE_COL = 'Link Code';
+const EMP_LINK_COL = 'Personalized Link';
 
 const STATUS_NOT_SENT = 'Link Not Sent';
 const STATUS_SENT = 'Link Sent';
@@ -108,9 +114,9 @@ const RATINGS_HEADER = [
 
 function doGet(e) {
   try {
-    const emp = e.parameter && e.parameter.emp;
-    if (emp) {
-      return jsonResponse(handleEmpLookup(emp));
+    const token = e.parameter && e.parameter.token;
+    if (token) {
+      return jsonResponse(handleTokenLookup(token));
     }
 
     const list = e.parameter && e.parameter.list;
@@ -118,7 +124,7 @@ function doGet(e) {
       return jsonResponse(handleListEmployees());
     }
 
-    return jsonResponse({ ok: false, error: 'Missing "emp" or "list" query parameter.' });
+    return jsonResponse({ ok: false, error: 'Missing "token" or "list" query parameter.' });
   } catch (err) {
     return jsonResponse({ ok: false, error: String(err) });
   }
@@ -138,21 +144,23 @@ function doPost(e) {
 }
 
 /**
- * Backs citizenship-scoring.html's personalized ?emp=<empNo> link. Looks up
- * the employee (trim/case-insensitive on EmpNo), re-derives their Status cell
- * from the Ratings sheet (source of truth — see updateEmployeeStatus), and
- * either locks the form (already responded) or returns their pre-assigned
- * ratee list for the front-end to prefill and let them adjust.
+ * Backs citizenship-scoring.html's personalized ?token=<6-digit code> link.
+ * Looks up the employee by their randomised Link Code (not EmpNo — EmpNo is
+ * easy to guess/edit, the link code isn't), re-derives their Status cell from
+ * the Ratings sheet (source of truth — see updateEmployeeStatus), and either
+ * locks the form (already responded) or returns their pre-assigned ratee
+ * list for the front-end to prefill and let them adjust.
  */
-function handleEmpLookup(empParam) {
+function handleTokenLookup(tokenParam) {
   ensureSheets();
   const employees = loadEmployees();
-  const key = String(empParam).trim().toUpperCase();
+  const key = String(tokenParam).trim();
 
   let record = null;
   for (const k in employees.byEmpNo) {
-    if (String(k).trim().toUpperCase() === key) {
-      record = employees.byEmpNo[k];
+    const candidate = employees.byEmpNo[k];
+    if (String(candidate.linkCode || '').trim() === key) {
+      record = candidate;
       break;
     }
   }
@@ -177,10 +185,12 @@ function handleEmpLookup(empParam) {
     return { ok: true, alreadySubmitted: true, employee: employeeShape, message: ALREADY_SUBMITTED_MESSAGE };
   }
 
+  const raterKey = String(record.empNo).trim().toUpperCase();
   const prefilledRatees = (record.rateesEmpNo || '')
     .split(',')
     .map(function (s) { return s.trim(); })
     .filter(Boolean)
+    .filter(function (empNo) { return empNo.toUpperCase() !== raterKey; }) // never let a rater's own EmpCode end up in their own ratee list
     .map(function (empNo) {
       let match = null;
       for (const k in employees.byEmpNo) {
@@ -280,7 +290,7 @@ function hasSubmittedResponse(raterEmpNo) {
 /**
  * Writes `status` into that employee's Status cell, but only if it's
  * actually different — keeps this cheap and avoids touching rows that
- * already match. Called from handleEmpLookup (self-heals a stale "Response
+ * already match. Called from handleTokenLookup (self-heals a stale "Response
  * Received" back down to "Link Sent" once the rater's Ratings rows are
  * deleted) and from handleSubmitResponse / sendFormInvites (advance it
  * forward).
@@ -316,6 +326,7 @@ function loadEmployees() {
   const rateesCol = header.indexOf(EMP_RATEES_COL);
   const sendNotificationCol = header.indexOf(EMP_SEND_NOTIFICATION_COL);
   const statusCol = header.indexOf(EMP_STATUS_COL);
+  const linkCodeCol = header.indexOf(EMP_LINK_CODE_COL);
 
   for (let i = 1; i < data.length; i++) {
     const row = data[i];
@@ -327,6 +338,7 @@ function loadEmployees() {
       rateesEmpNo: rateesCol > -1 ? row[rateesCol] : '',
       sendNotification: sendNotificationCol > -1 ? row[sendNotificationCol] : '',
       status: statusCol > -1 ? row[statusCol] : '',
+      linkCode: linkCodeCol > -1 ? row[linkCodeCol] : '',
       rowNumber: i + 1,
     };
     if (!record.name || !record.empNo) continue;
@@ -370,15 +382,31 @@ function ensureSheets() {
   const employees = ss.getSheetByName(EMPLOYEES_SHEET);
   if (!employees) {
     Logger.log('Reminder: create an "Employees" tab with columns EmpNo, Name, Email, "' +
-      EMP_RATEES_COL + '", "' + EMP_SEND_NOTIFICATION_COL + '", "' + EMP_STATUS_COL + '".');
+      EMP_RATEES_COL + '", "' + EMP_SEND_NOTIFICATION_COL + '", "' + EMP_STATUS_COL + '", "' +
+      EMP_LINK_CODE_COL + '", "' + EMP_LINK_COL + '".');
   } else {
     const header = employees.getDataRange().getValues()[0] || [];
-    [EMP_RATEES_COL, EMP_SEND_NOTIFICATION_COL, EMP_STATUS_COL].forEach(function (col) {
+    [EMP_RATEES_COL, EMP_SEND_NOTIFICATION_COL, EMP_STATUS_COL, EMP_LINK_CODE_COL, EMP_LINK_COL].forEach(function (col) {
       if (header.indexOf(col) === -1) {
         Logger.log('Reminder: add a "' + col + '" column to the Employees sheet.');
       }
     });
   }
+}
+
+/**
+ * Returns a 6-digit numeric string (100000-999999) not already present in
+ * `usedCodes`, and adds it to that set. Random rather than derived from
+ * EmpNo — the whole point is that the link can't be guessed/edited from an
+ * employee's own EmpCode.
+ */
+function generateUniqueLinkCode(usedCodes) {
+  let code;
+  do {
+    code = String(Math.floor(100000 + Math.random() * 900000));
+  } while (usedCodes.has(code));
+  usedCodes.add(code);
+  return code;
 }
 
 /**
@@ -396,7 +424,8 @@ function onOpen() {
 /**
  * Emails every employee whose "Send Notification" column is Yes and whose
  * "Status" is blank or "Link Not Sent" their personalized link
- * (FORM_URL + '?emp=' + EmpNo), then flips their Status to "Link Sent".
+ * (FORM_URL + '?token=' + their randomised 6-digit Link Code, generating one
+ * if this row doesn't have one yet), then flips their Status to "Link Sent".
  * Safe to re-run — anyone already at "Link Sent" or "Response Received" is
  * skipped, so running it again only picks up newly-marked "Yes" rows (or
  * rows HR manually reset back to blank/"Link Not Sent" to force a resend).
@@ -412,9 +441,20 @@ function sendFormInvites() {
   const emailCol = header.indexOf('Email');
   const sendNotificationCol = header.indexOf(EMP_SEND_NOTIFICATION_COL);
   const statusCol = header.indexOf(EMP_STATUS_COL);
+  const linkCodeCol = header.indexOf(EMP_LINK_CODE_COL);
+  const linkCol = header.indexOf(EMP_LINK_COL);
 
-  if (sendNotificationCol === -1 || statusCol === -1) {
-    throw new Error('Employees sheet is missing "' + EMP_SEND_NOTIFICATION_COL + '" or "' + EMP_STATUS_COL + '" — add them before sending invites.');
+  if (sendNotificationCol === -1 || statusCol === -1 || linkCodeCol === -1 || linkCol === -1) {
+    throw new Error('Employees sheet is missing "' + EMP_SEND_NOTIFICATION_COL + '", "' + EMP_STATUS_COL +
+      '", "' + EMP_LINK_CODE_COL + '", or "' + EMP_LINK_COL + '" — add them before sending invites.');
+  }
+
+  // Seed the used-codes set from every existing code in the sheet so newly
+  // generated codes can't collide with ones already assigned.
+  const usedCodes = new Set();
+  for (let i = 1; i < data.length; i++) {
+    const existing = String(data[i][linkCodeCol] || '').trim();
+    if (existing) usedCodes.add(existing);
   }
 
   let sentCount = 0;
@@ -430,7 +470,14 @@ function sendFormInvites() {
     const status = String(row[statusCol] || '').trim();
     if (status && status !== STATUS_NOT_SENT) continue; // already sent, or already responded
 
-    const link = FORM_URL + '?emp=' + encodeURIComponent(empNo);
+    let code = String(row[linkCodeCol] || '').trim();
+    if (!code) {
+      code = generateUniqueLinkCode(usedCodes);
+      sheet.getRange(i + 1, linkCodeCol + 1).setValue(code);
+    }
+
+    const link = FORM_URL + '?token=' + encodeURIComponent(code);
+    sheet.getRange(i + 1, linkCol + 1).setValue(link);
     const subject = 'Action needed: citizenship peer rating';
 
     // Plain-text fallback (for clients that don't render HTML) and an
