@@ -73,8 +73,9 @@
 const SHEET_ID = '1w9CE3OfeDnXXcRutTdJYDgi6RTPG8EatvXO-2M9fLPA';
 
 // Hosted as a static page in the c-scoring Vercel project, deployed from
-// github.com/khushiindani-cpu/c-scoring.
-const FORM_URL = 'https://c-scoring.vercel.app/citizenship-scoring.html';
+// github.com/khushiindani-cpu/c-scoring. The page lives at index.html so it
+// serves at the domain root, no filename in the URL.
+const FORM_URL = 'https://c-scoring.vercel.app/';
 
 const EMPLOYEES_SHEET = 'Employees';
 const RATINGS_SHEET = 'Ratings';

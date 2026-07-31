@@ -32,6 +32,10 @@
         margin-bottom: 32px;
     }
 
+    .header.compact {
+        margin-bottom: 10px;
+    }
+
     .header h1 {
         font-size: 28px;
         font-weight: 600;
@@ -130,6 +134,7 @@
     /* progress */
     .progress-wrap {
         margin-bottom: 6px;
+        margin-top: 0;
     }
     .progress-label {
         display: flex;
@@ -201,6 +206,8 @@
 
     .score-grid-wrap {
         overflow-x: auto;
+        overflow-y: auto;
+        max-height: 48vh;
     }
 
     table.score-grid {
@@ -221,6 +228,30 @@
         letter-spacing: 0.6px;
         color: #888;
         padding: 6px 4px 10px;
+        position: sticky;
+        top: 0;
+        background: white;
+        z-index: 1;
+    }
+
+    table.score-grid th .col-label {
+        display: block;
+        font-size: 10px;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.4px;
+        color: #888;
+        margin-bottom: 4px;
+        white-space: nowrap;
+    }
+
+    table.score-grid th .col-number {
+        display: block;
+        font-size: 16px;
+        font-weight: 700;
+        color: #1a1f2e;
+        letter-spacing: 0;
+        text-transform: none;
     }
 
     table.score-grid td.name-col,
@@ -587,9 +618,12 @@ function questionSection(){
 
   const allAnswered = S.ratees.every(r => !!S.answers[r.id][s.id]);
   const isLast = S.qIndex === STATEMENTS.length - 1;
+  const nextLabel = isLast ? "Review answers" : `Continue to Statement ${S.qIndex+2}`;
+
+  const colHeaders = [1,2,3,4,5].map(n => `<th><span class="col-label">${LIKERT_LABELS[n]}</span><span class="col-number">${n}</span></th>`).join("");
 
   return `
-    <div class="header">
+    <div class="header compact">
       <div class="card-kicker">Citizenship Instrument · Peer rating</div>
       <h1>Rate your colleagues</h1>
     </div>
@@ -602,16 +636,15 @@ function questionSection(){
     <div class="card">
       <div class="card-title">Statement ${S.qIndex+1}</div>
       <p style="margin-bottom:20px;">${escapeHtml(s.text)}</p>
-      <div class="likert-legend"><span>1 · ${LIKERT_LABELS[1]}</span><span>5 · ${LIKERT_LABELS[5]}</span></div>
       <div class="score-grid-wrap">
         <table class="score-grid">
-          <thead><tr><th class="name-col">Colleague</th><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th></tr></thead>
+          <thead><tr><th class="name-col">Colleague</th>${colHeaders}</tr></thead>
           <tbody>${rows}</tbody>
         </table>
       </div>
       <div class="button-group">
         <button class="btn-secondary" id="prevbtn" ${S.qIndex===0?"disabled":""}>Back</button>
-        <button class="btn-primary" id="nextbtn" ${allAnswered?"":"disabled"}>${isLast?"Review answers":"Next statement"}</button>
+        <button class="btn-primary" id="nextbtn" ${allAnswered?"":"disabled"}>${nextLabel}</button>
       </div>
     </div>`;
 }
@@ -709,6 +742,7 @@ function wireSetup(){
     S.qIndex = 0;
     S.stage = "question";
     render();
+    scrollToTop();
   });
 }
 
@@ -754,18 +788,26 @@ function wireAssignedSetup(){
 
 function wireQuestion(){
   const s = STATEMENTS[S.qIndex];
+  const nextbtn = document.getElementById("nextbtn");
   document.querySelectorAll('input[type="radio"][data-r]').forEach(input => input.addEventListener("change", () => {
     S.answers[input.dataset.r][s.id] = +input.dataset.n;
-    render();
+    // Avoid a full render() here — re-rendering the whole grid on every
+    // click destroys focus, which breaks Tab navigation (it falls back to
+    // the top of the page instead of moving to the next colleague's row).
+    if(nextbtn) nextbtn.disabled = !S.ratees.every(r => !!S.answers[r.id][s.id]);
   }));
   const prevbtn = document.getElementById("prevbtn");
-  if(prevbtn) prevbtn.addEventListener("click", () => { S.qIndex--; render(); });
-  const nextbtn = document.getElementById("nextbtn");
+  if(prevbtn) prevbtn.addEventListener("click", () => { S.qIndex--; render(); scrollToTop(); });
   if(nextbtn) nextbtn.addEventListener("click", () => {
     if(S.qIndex === STATEMENTS.length - 1){ S.stage = "review"; }
     else { S.qIndex++; }
     render();
+    scrollToTop();
   });
+}
+
+function scrollToTop(){
+  window.scrollTo({ top: 0, behavior: "auto" });
 }
 
 function wireReview(){
@@ -773,6 +815,7 @@ function wireReview(){
     S.qIndex = STATEMENTS.length - 1;
     S.stage = "question";
     render();
+    scrollToTop();
   });
   document.getElementById("submitbtn").addEventListener("click", submitRatings);
 }
