@@ -528,6 +528,15 @@ function raterLookupNote(){
 }
 
 /* ---- setup: rater name + build the ratee list ---- */
+/* ---- shared note explaining how to build the ratee list, shown in both setup screens ---- */
+function rateeDescriptionBlock(){
+  return `
+    <div class="help-text" style="margin-bottom:12px;">
+      <p>For people working in teams, the list of colleagues is already provided. For people as part of the incubation pool, the list might not have people.</p>
+      <p style="margin-top:8px;">The final list of colleagues you are rating should be the people you have worked closely with during this quarter. They may or may not be from your pod/team. Please add / remove people accordingly.</p>
+    </div>`;
+}
+
 function setupSection(){
   if(S.mode === "assigned") return assignedSetupSection();
 
@@ -559,6 +568,7 @@ function setupSection(){
       </div>
       <div class="field">
         <label class="required">Colleagues you're rating</label>
+        ${rateeDescriptionBlock()}
         <p class="help-text" style="margin-bottom:8px;">Search below to add colleagues.</p>
         <div class="tag-list">${chips}</div>
         <div style="display:flex;gap:8px;">
@@ -610,6 +620,7 @@ function assignedSetupSection(){
       </div>
       <div class="field">
         <label class="required">Colleagues you're rating</label>
+        ${rateeDescriptionBlock()}
         <div class="tag-list">${chips}</div>
         <div style="display:flex;gap:8px;">
           <input type="text" id="addRateeInput" list="rateeNameOptions" autocomplete="off" placeholder="Search a name..." style="flex:1;">
