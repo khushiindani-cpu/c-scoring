@@ -923,15 +923,23 @@ async function bootstrap(){
     render();
   }
 
-  await loadEmployees();
+  // Kick off the employee-roster fetch and the token lookup at the same time
+  // instead of awaiting one before starting the other — they're independent
+  // requests, so running them sequentially just adds their latencies
+  // together for no reason.
+  const employeesPromise = loadEmployees();
 
   if(!token || !WEBHOOK_URL){
+    await employeesPromise;
     render();
     return;
   }
 
   try {
-    const res = await fetch(`${WEBHOOK_URL}?token=${encodeURIComponent(token)}`);
+    const [, res] = await Promise.all([
+      employeesPromise,
+      fetch(`${WEBHOOK_URL}?token=${encodeURIComponent(token)}`)
+    ]);
     const data = await res.json();
 
     if(!data.ok){
