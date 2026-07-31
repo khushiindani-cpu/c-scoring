@@ -189,85 +189,68 @@
         line-height: 1;
     }
 
-    /* score param (one ratee within a statement) */
-    .score-param {
-        padding-bottom: 20px;
-        margin-bottom: 20px;
-        border-bottom: 1px solid #e5e7eb;
-    }
-
-    .score-param:last-child {
-        border-bottom: none;
-        margin-bottom: 0;
-        padding-bottom: 0;
-    }
-
-    .param-label {
-        font-weight: 500;
-        margin-bottom: 8px;
-        color: #0f1419;
-    }
-
-    .score-buttons {
+    /* score grid: ratees as rows, 1-5 as columns, radio buttons per cell */
+    .likert-legend {
         display: flex;
-        gap: 8px;
-        margin-bottom: 4px;
-        margin-top: 12px;
-    }
-
-    .score-btn {
-        flex: 1;
-        padding: 8px 4px;
-        border: 1.5px solid #d1d5db;
-        border-radius: 6px;
-        background: white;
-        cursor: pointer;
-        font-weight: 500;
-        font-size: 13px;
-        color: #1a1f2e;
-        transition: all 0.2s;
-        text-align: center;
-        font-family: inherit;
-    }
-
-    .score-btn .n {
-        display: block;
-        font-size: 15px;
-        font-weight: 600;
-    }
-    .score-btn .lab {
-        display: block;
-        font-size: 10.5px;
-        font-weight: 400;
+        justify-content: space-between;
+        font-size: 11px;
         color: #888;
-        margin-top: 2px;
+        margin-bottom: 10px;
+        padding: 0 4px;
     }
 
-    .score-btn:hover {
-        border-color: #4f46e5;
+    .score-grid-wrap {
+        overflow-x: auto;
+    }
+
+    table.score-grid {
+        width: 100%;
+        border-collapse: collapse;
+    }
+
+    table.score-grid th,
+    table.score-grid td {
+        border-bottom: 1px solid #e5e7eb;
+        text-align: center;
+    }
+
+    table.score-grid th {
+        font-size: 11px;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.6px;
+        color: #888;
+        padding: 6px 4px 10px;
+    }
+
+    table.score-grid td.name-col,
+    table.score-grid th.name-col {
+        text-align: left;
+        font-weight: 500;
+        color: #0f1419;
+        padding-left: 4px;
+        white-space: nowrap;
+    }
+
+    .radio-cell {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 10px 4px;
+        cursor: pointer;
+        border-radius: 6px;
+    }
+
+    .radio-cell:hover {
         background: #f0f1ff;
     }
 
-    .score-btn.active {
-        background: #4f46e5;
-        color: white;
-        border-color: #4f46e5;
-    }
-    .score-btn.active .lab {
-        color: rgba(255,255,255,0.85);
-    }
-
-    .cmt-toggle {
+    .radio-cell input[type="radio"] {
+        width: 20px;
+        height: 20px;
+        accent-color: #4f46e5;
         cursor: pointer;
-        font-size: 13px;
-        font-weight: 500;
-        color: #4338ca;
-        list-style: none;
-        margin-top: 10px;
-        display: inline-block;
     }
-    .cmt-toggle::-webkit-details-marker { display: none; }
-    .cmt-body textarea { margin-top: 8px; font-size: 13px; }
 
     /* buttons */
     .button-group {
@@ -438,7 +421,6 @@ async function loadEmployees(){
 
 
 /* ---- backend ---- */
-// Same Apps Script deployment used by nomination-form.html / manager-approval.html.
 const WEBHOOK_URL = 'https://script.google.com/macros/s/AKfycbzIsPeLSBT5lNYswItVk87NnR1tgTS1_o0e9zwIWQFjxOltfcMGBDBeg3oPGdnngZM/exec';
 
 /* ---- state ---- */
@@ -446,13 +428,13 @@ let S = {
   rater:"",
   raterEmpNo:"",
   raterEmail:"",
-  stage:"setup",      // "setup" | "question" | "review" | "done"
+  stage:"setup",      // "setup" | "locked" | "question" | "review" | "done"
   ratees:[],          // [{id, name}]
   qIndex:0,           // current statement index
   answers:{},         // answers[rateeId][statementId] = 1..5
-  comments:{},        // comments[rateeId][statementId] = string
-  mode:"manual",      // "manual" (type names in yourself) | "assigned" (pulled from an approved nomination)
-  loadStatus:"idle",  // only used in "assigned" mode: "idle" | "loading" | "loaded" | "empty" | "allRated" | "error"
+  mode:"manual",      // "manual" (type names in yourself, local testing) | "assigned" (opened via ?emp=, pre-filled from the Employees sheet)
+  loadStatus:"idle",  // only used in "assigned" mode: "idle" | "loading" | "loaded" | "error"
+  lockedMessage:"",   // set when the backend reports this rater already responded
   raterLookupStatus:"idle", // only used in "manual" mode, after picking a name: "idle" | "loading" | "loaded" | "empty" | "error"
   submitStatus:"idle" // "idle" | "submitting" | "error"
 };
@@ -460,26 +442,35 @@ let nextRateeId = 1;
 
 function ensureAnswerSlots(rateeId){
   if(!S.answers[rateeId]) S.answers[rateeId] = {};
-  if(!S.comments[rateeId]) S.comments[rateeId] = {};
 }
 
 /* ---- render dispatch ---- */
 function render(){
   const app = document.getElementById("app");
   if(S.stage === "setup") app.innerHTML = setupSection();
+  else if(S.stage === "locked") app.innerHTML = lockedSection();
   else if(S.stage === "question") app.innerHTML = questionSection();
   else if(S.stage === "review") app.innerHTML = reviewSection();
   else if(S.stage === "done") app.innerHTML = doneSection();
   wireAll();
 }
 
+/* ---- locked stage: this rater already has a response on file ---- */
+function lockedSection(){
+  return `
+    <div class="header">
+      <div class="card-kicker">Citizenship Instrument · Peer rating</div>
+      <h1>Response status</h1>
+    </div>
+    <div class="card">
+      <p>${escapeHtml(S.lockedMessage)}</p>
+    </div>`;
+}
+
 function raterLookupNote(){
   switch(S.raterLookupStatus){
-    case "loading": return "Looking up your approved nominations…";
-    case "loaded": return "Colleagues you're rating (below) were auto-filled from your approved nominations.";
-    case "empty": return "No approved nominations found for this name yet — add colleagues manually below, or check back later.";
-    case "error": return "Couldn't reach the lookup service — add colleagues manually below.";
-    default: return "Pick your name from the list to auto-fill who you're rating.";
+    case "loaded": return "Add the colleagues you're rating below.";
+    default: return "Pick your name from the list, then add colleagues below.";
   }
 }
 
@@ -487,8 +478,7 @@ function raterLookupNote(){
 function setupSection(){
   if(S.mode === "assigned") return assignedSetupSection();
 
-  const chips = S.ratees.map(r => r.locked ? `
-    <span class="tag-chip" data-id="${r.id}">${escapeHtml(r.name)}</span>` : `
+  const chips = S.ratees.map(r => `
     <span class="tag-chip" data-id="${r.id}">
       <input type="text" value="${escapeAttr(r.name)}" class="pname" placeholder="Colleague's name"
         style="border:none;background:transparent;padding:0;font:inherit;color:inherit;width:120px;">
@@ -516,7 +506,7 @@ function setupSection(){
       </div>
       <div class="field">
         <label class="required">Colleagues you're rating</label>
-        <p class="help-text" style="margin-bottom:8px;">Auto-filled once you pick your name above, based on approved nominations — those can't be removed. Search below to add anyone missing.</p>
+        <p class="help-text" style="margin-bottom:8px;">Search below to add colleagues.</p>
         <div class="tag-list">${chips}</div>
         <div style="display:flex;gap:8px;">
           <input type="text" id="addRateeInput" list="rateeNameOptions" autocomplete="off" placeholder="Search a name..." style="flex:1;">
@@ -531,34 +521,33 @@ function setupSection(){
     </div>`;
 }
 
-/* ---- setup (assigned mode): ratee list pulled from an approved nomination ---- */
+/* ---- setup (assigned mode): ratee list pre-filled from the Employees sheet, freely editable ---- */
 function assignedSetupSection(){
   const header = `
     <div class="header">
       <div class="card-kicker">Citizenship Instrument · Peer rating</div>
       <h1>Rate your colleagues</h1>
+      <p>Your suggested list of colleagues is pre-filled below — add or remove anyone before you start rating.</p>
     </div>`;
 
   if(S.loadStatus === "loading"){
-    return `${header}<div class="card"><p>Loading your rating assignment…</p></div>`;
+    return `${header}<div class="card"><p>Loading your rating link…</p></div>`;
   }
   if(S.loadStatus === "error"){
     return `${header}<div class="card">
-      <p>We couldn't load your rating assignment. Please refresh this page, or contact HR if the problem continues.</p>
-    </div>`;
-  }
-  if(S.loadStatus === "empty"){
-    return `${header}<div class="card">
-      <p>No approved nominations were found for you yet. Once a colleague nominates you as a close collaborator and their manager approves it, come back to this link to rate them.</p>
-    </div>`;
-  }
-  if(S.loadStatus === "allRated"){
-    return `${header}<div class="card">
-      <p>You've already rated everyone assigned to you — each colleague can only be rated once. If you need to redo a rating, contact HR.</p>
+      <p>We couldn't load your rating link. Please refresh this page, or contact HR if the problem continues.</p>
     </div>`;
   }
 
-  const chips = S.ratees.map(r => `<span class="tag-chip" style="cursor:default;">${escapeHtml(r.name)}</span>`).join("");
+  const chips = S.ratees.map(r => `
+    <span class="tag-chip" data-id="${r.id}">${escapeHtml(r.name)}
+      <button class="pdel" aria-label="Remove">×</button>
+    </span>`).join("");
+
+  const count = S.ratees.length;
+  const note = count === 0
+    ? "No colleagues added yet — search below to add anyone you want to rate."
+    : `${count} colleague${count === 1 ? "" : "s"} added.`;
 
   return `${header}
     <div class="card">
@@ -567,39 +556,33 @@ function assignedSetupSection(){
         <p style="font-weight:500;">${escapeHtml(S.rater)}</p>
       </div>
       <div class="field">
-        <label>Colleagues you're rating</label>
-        <p class="help-text" style="margin-bottom:8px;">These colleagues nominated you as a close collaborator this cycle, and their manager has approved the list. Contact HR if something here looks wrong.</p>
+        <label class="required">Colleagues you're rating</label>
         <div class="tag-list">${chips}</div>
+        <div style="display:flex;gap:8px;">
+          <input type="text" id="addRateeInput" list="rateeNameOptions" autocomplete="off" placeholder="Search a name..." style="flex:1;">
+          <datalist id="rateeNameOptions">${EMPLOYEE_NAME_OPTIONS}</datalist>
+          <button class="btn-secondary" id="addRateeBtn" type="button" style="white-space:nowrap;">+ Add</button>
+        </div>
+        <p class="help-text">${note}</p>
       </div>
       <div class="button-group">
-        <button class="btn-primary" id="startbtn">Start rating</button>
+        <button class="btn-primary" id="startbtn" ${count===0?"disabled":""}>Start rating</button>
       </div>
     </div>`;
 }
 
-/* ---- question stage: one statement, all ratees ---- */
+/* ---- question stage: one statement, all ratees in a grid (rows=ratees, columns=1-5) ---- */
 function questionSection(){
   const s = STATEMENTS[S.qIndex];
   const pct = ((S.qIndex+1) / STATEMENTS.length) * 100;
 
   const rows = S.ratees.map(r => {
     const v = S.answers[r.id][s.id] || 0;
-    const btns = [1,2,3,4,5].map(n => {
-      const on = n===v;
-      return `<button class="score-btn ${on?'active':''}" data-r="${r.id}" data-n="${n}">
-        <span class="n">${n}</span><span class="lab">${LIKERT_LABELS[n]}</span>
-      </button>`;
-    }).join("");
-    return `<div class="score-param">
-      <div class="param-label">${escapeHtml(r.name || "(unnamed)")}</div>
-      <div class="score-buttons">${btns}</div>
-      <details class="cmt">
-        <summary class="cmt-toggle">+ Add a comment (optional)</summary>
-        <div class="cmt-body">
-          <textarea data-r="${r.id}" placeholder="An example or moment that supports your rating.">${escapeHtml(S.comments[r.id][s.id]||"")}</textarea>
-        </div>
-      </details>
-    </div>`;
+    const cells = [1,2,3,4,5].map(n => `
+      <td><label class="radio-cell">
+        <input type="radio" name="score_${r.id}" value="${n}" data-r="${r.id}" data-n="${n}" ${n===v?"checked":""}>
+      </label></td>`).join("");
+    return `<tr><td class="name-col">${escapeHtml(r.name || "(unnamed)")}</td>${cells}</tr>`;
   }).join("");
 
   const allAnswered = S.ratees.every(r => !!S.answers[r.id][s.id]);
@@ -619,7 +602,13 @@ function questionSection(){
     <div class="card">
       <div class="card-title">Statement ${S.qIndex+1}</div>
       <p style="margin-bottom:20px;">${escapeHtml(s.text)}</p>
-      ${rows}
+      <div class="likert-legend"><span>1 · ${LIKERT_LABELS[1]}</span><span>5 · ${LIKERT_LABELS[5]}</span></div>
+      <div class="score-grid-wrap">
+        <table class="score-grid">
+          <thead><tr><th class="name-col">Colleague</th><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
       <div class="button-group">
         <button class="btn-secondary" id="prevbtn" ${S.qIndex===0?"disabled":""}>Back</button>
         <button class="btn-primary" id="nextbtn" ${allAnswered?"":"disabled"}>${isLast?"Review answers":"Next statement"}</button>
@@ -672,6 +661,7 @@ function wireAll(){
   if(S.stage === "setup") wireSetup();
   else if(S.stage === "question") wireQuestion();
   else if(S.stage === "review") wireReview();
+  // "locked" and "done" stages have no interactive elements to wire.
 }
 
 function wireSetup(){
@@ -708,7 +698,7 @@ function wireSetup(){
     chip.querySelector(".pname").addEventListener("input", e => ratee.name = e.target.value);
     chip.querySelector(".pdel").addEventListener("click", () => {
       S.ratees = S.ratees.filter(r => r.id !== id);
-      delete S.answers[id]; delete S.comments[id];
+      delete S.answers[id];
       render();
     });
   });
@@ -723,6 +713,36 @@ function wireSetup(){
 }
 
 function wireAssignedSetup(){
+  const addInput = document.getElementById("addRateeInput");
+  const addRatee = () => {
+    const raw = addInput.value.trim();
+    if(!raw) return;
+    const rec = EMPLOYEES_BY_LABEL[raw];
+    if(!rec) return; // only accept picks from the known roster in assigned mode
+    if(rec.empNo === S.raterEmpNo) return; // can't rate yourself
+    if(S.ratees.some(r => r.id === rec.empNo)) return; // already added
+    S.ratees.push({ id: rec.empNo, name: rec.name });
+    addInput.value = "";
+    render();
+  };
+  if(addInput){
+    addInput.addEventListener("keydown", e => {
+      if(e.key === "Enter"){ e.preventDefault(); addRatee(); }
+    });
+  }
+  const addBtn = document.getElementById("addRateeBtn");
+  if(addBtn) addBtn.addEventListener("click", addRatee);
+
+  document.querySelectorAll(".tag-chip").forEach(chip => {
+    const id = chip.dataset.id;
+    const del = chip.querySelector(".pdel");
+    if(del) del.addEventListener("click", () => {
+      S.ratees = S.ratees.filter(r => r.id !== id);
+      delete S.answers[id];
+      render();
+    });
+  });
+
   const startbtn = document.getElementById("startbtn");
   if(startbtn) startbtn.addEventListener("click", () => {
     S.ratees.forEach(r => ensureAnswerSlots(r.id));
@@ -734,12 +754,9 @@ function wireAssignedSetup(){
 
 function wireQuestion(){
   const s = STATEMENTS[S.qIndex];
-  document.querySelectorAll(".score-btn").forEach(b => b.addEventListener("click", () => {
-    S.answers[b.dataset.r][s.id] = +b.dataset.n;
+  document.querySelectorAll('input[type="radio"][data-r]').forEach(input => input.addEventListener("change", () => {
+    S.answers[input.dataset.r][s.id] = +input.dataset.n;
     render();
-  }));
-  document.querySelectorAll(".cmt textarea").forEach(t => t.addEventListener("input", e => {
-    S.comments[e.target.dataset.r][s.id] = e.target.value;
   }));
   const prevbtn = document.getElementById("prevbtn");
   if(prevbtn) prevbtn.addEventListener("click", () => { S.qIndex--; render(); });
@@ -766,22 +783,16 @@ async function submitRatings(){
   S.submitStatus = "submitting";
   render();
 
-  const ratings = S.ratees.map(r => {
-    const comments = {};
-    STATEMENTS.forEach(s => {
-      const c = (S.comments[r.id] && S.comments[r.id][s.id]) || "";
-      if(c.trim()) comments[s.id] = c.trim();
-    });
-    return { rateeEmpNo: r.id, rateeName: r.name, scores: S.answers[r.id], comments };
-  });
+  const ratings = S.ratees.map(r => ({ rateeEmpNo: r.id, rateeName: r.name, scores: S.answers[r.id] }));
 
   try {
     const res = await fetch(WEBHOOK_URL, {
       method: "POST",
       headers: { "Content-Type": "text/plain" },
       body: JSON.stringify({
-        action: "submit_rating",
+        action: "submit_response",
         rater: { empNo: S.raterEmpNo, name: S.rater, email: S.raterEmail },
+        ratees: S.ratees.map(r => ({ empNo: r.id, name: r.name })),
         ratings
       })
     });
@@ -798,59 +809,31 @@ async function submitRatings(){
 function escapeHtml(s){return (s||"").replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));}
 function escapeAttr(s){return (s||"").replace(/"/g,"&quot;");}
 
-/* ---- manual mode: auto-fill ratees when the rater picks their own name ---- */
-async function onManualRaterPicked(label){
+/* ---- manual mode (no ?emp= param — local testing only): just record who the rater is ---- */
+function onManualRaterPicked(label){
   const rec = EMPLOYEES_BY_LABEL[label];
   if(!rec) return; // free text that doesn't match a known employee — leave ratee list untouched
 
   S.rater = rec.name;
   S.raterEmpNo = rec.empNo;
   S.raterEmail = rec.email;
-
-  if(!WEBHOOK_URL){ render(); return; }
-
-  S.raterLookupStatus = "loading";
-  render();
-
-  try {
-    const res = await fetch(`${WEBHOOK_URL}?rater=${encodeURIComponent(rec.empNo)}`);
-    const data = await res.json();
-
-    if(data.ok && data.ratees && data.ratees.length > 0){
-      // Approved-nomination ratees are locked — can't be renamed or removed.
-      // Anything added manually afterwards (via addRatee) stays editable.
-      const approvedIds = new Set(data.ratees.map(n => n.empNo));
-      S.ratees = S.ratees.filter(r => !approvedIds.has(r.id) && !r.locked); // drop any stale auto-filled entries from a previous lookup
-      S.ratees = data.ratees.map(n => ({ id: n.empNo, name: n.name, locked: true })).concat(S.ratees);
-      S.ratees.forEach(r => ensureAnswerSlots(r.id));
-      S.raterLookupStatus = "loaded";
-    } else if(data.ok){
-      S.raterLookupStatus = "empty";
-    } else {
-      console.warn("Backend returned an error:", data.error);
-      S.raterLookupStatus = "error";
-    }
-  } catch(err){
-    console.warn("Could not reach the backend:", err);
-    S.raterLookupStatus = "error";
-  }
-
+  S.raterLookupStatus = "loaded";
   render();
 }
 
 /* ---- bootstrap ----
-   If this page was opened with ?rater=<empNo-or-email> (the link a nominee
-   would eventually be emailed once their nomination is approved), fetch
-   their assigned ratees from the backend instead of showing the manual
-   name-entry screen. Without that param, the form behaves exactly as
-   before — useful for pod members (auto-assigned some other way, not yet
-   built) or local testing without the backend. */
+   If this page was opened with ?emp=<empNo> (the personalized link HR sends
+   via "Send form invites"), fetch this employee's pre-assigned ratee list
+   from the Employees sheet instead of showing the manual name-entry screen.
+   If they've already submitted a response, show the locked message instead
+   of the form. Without ?emp=, the form falls back to manual mode — useful
+   for local testing without the backend. */
 async function bootstrap(){
   await loadEmployees();
   const params = new URLSearchParams(window.location.search);
-  const rater = params.get("rater");
+  const emp = params.get("emp");
 
-  if(!rater || !WEBHOOK_URL){
+  if(!emp || !WEBHOOK_URL){
     render();
     return;
   }
@@ -860,24 +843,29 @@ async function bootstrap(){
   render();
 
   try {
-    const res = await fetch(`${WEBHOOK_URL}?rater=${encodeURIComponent(rater)}`);
+    const res = await fetch(`${WEBHOOK_URL}?emp=${encodeURIComponent(emp)}`);
     const data = await res.json();
 
-    if(data.ok && data.ratees && data.ratees.length > 0){
-      S.rater = data.rater.name || "";
-      S.raterEmpNo = data.rater.empNo || rater;
-      S.raterEmail = data.rater.email || "";
-      S.ratees = data.ratees.map(n => ({ id: n.empNo, name: n.name }));
-      S.ratees.forEach(r => ensureAnswerSlots(r.id));
-      S.loadStatus = "loaded";
-    } else if(data.ok && data.alreadyRatedCount > 0){
-      S.loadStatus = "allRated";
-    } else if(data.ok){
-      S.loadStatus = "empty";
-    } else {
+    if(!data.ok){
       console.warn("Backend returned an error:", data.error);
       S.loadStatus = "error";
+      render();
+      return;
     }
+
+    if(data.alreadySubmitted){
+      S.lockedMessage = data.message || "You have already submitted a response. Please get in touch with HR if you think this is a mistake.";
+      S.stage = "locked";
+      render();
+      return;
+    }
+
+    S.rater = data.employee.name || "";
+    S.raterEmpNo = data.employee.empNo || emp;
+    S.raterEmail = data.employee.email || "";
+    S.ratees = (data.prefilledRatees || []).map(n => ({ id: n.empNo, name: n.name }));
+    S.ratees.forEach(r => ensureAnswerSlots(r.id));
+    S.loadStatus = "loaded";
   } catch(err){
     console.warn("Could not reach the backend:", err);
     S.loadStatus = "error";
