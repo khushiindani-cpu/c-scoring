@@ -72,13 +72,9 @@
 
 const SHEET_ID = '1w9CE3OfeDnXXcRutTdJYDgi6RTPG8EatvXO-2M9fLPA';
 
-// Hosted as a static page in a single Vercel project.
-// NOTE: the project's actual domain is c-calculator-gamma.vercel.app, not
-// c-calculator.vercel.app — Vercel appended "-gamma" because the plain name
-// was already taken by someone else's project. Check Vercel dashboard >
-// Deployments > (latest) > Domains if this project is ever recreated, since
-// the suffix could differ.
-const FORM_URL = 'https://c-calculator-gamma.vercel.app/citizenship-scoring.html';
+// Hosted as a static page in the c-scoring Vercel project, deployed from
+// github.com/khushiindani-cpu/c-scoring.
+const FORM_URL = 'https://c-scoring.vercel.app/citizenship-scoring.html';
 
 const EMPLOYEES_SHEET = 'Employees';
 const RATINGS_SHEET = 'Ratings';
